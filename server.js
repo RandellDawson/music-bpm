@@ -5,7 +5,7 @@ import { parse } from "csv-parse/sync";
 const app = express();
 const upload = multer({ storage: multer.memoryStorage() });
 
-const PORT = 3000;
+const PORT = process.env.PORT;
 const API_KEY = process.env.GETSONGBPM_API_KEY;
 
 // -------------------- HELPERS --------------------
