@@ -78,7 +78,7 @@ async function requestBpm(artist, title) {
 
     if (!res.ok) {
       console.error("GetSongBPM error:", res.status);
-      return "?";
+      return null;
     }
 
     const data = await res.json();
@@ -93,7 +93,7 @@ async function requestBpm(artist, title) {
     return Number.isFinite(bpm) && bpm > 0 ? bpm : "?";
   } catch (err) {
     console.error("GetSongBPM fetch failed");
-    return "?";
+    return null;
   }
 }
 
@@ -180,6 +180,10 @@ app.post("/upload", upload.single("csvFile"), async (req, res) => {
     total: records.length,
     processed: 0,
     found: 0,
+    failed: 0,
+    remainingLookups: records.filter(row => !hasExistingBpm(row.bpm)).length,
+    lookupCount: 0,
+    lookupMs: 0,
     done: false,
     error: "",
     results: [],
@@ -189,8 +193,8 @@ app.post("/upload", upload.single("csvFile"), async (req, res) => {
   jobs.set(jobId, job);
 
   processCsvJob(job, records).catch(err => {
-    job.error = err instanceof Error ? err.message : String(err);
-    job.csv = buildCsv(job.headers, job.results);
+    job.error = "Processing stopped unexpectedly. Download the partial results.";
+    job.csv = buildCsv(job.headers, [...job.results, ...records.slice(job.processed)]);
     job.finishedAt = Date.now();
     job.done = true;
   });
@@ -248,35 +252,42 @@ app.get("/job/:jobId", (req, res) => {
           const jobId = ${JSON.stringify(job.id)};
           let lastRendered = 0;
 
+          let failures = 0;
           async function pollStatus() {
-            const res = await fetch("/status/" + jobId);
-            const job = await res.json();
-
-            document.getElementById("status").textContent =
-              "Processed " + job.processed + " of " + job.total +
-              " | BPM found: " + job.found +
-              (job.done ? " | Done" : "");
-
-            const shouldRender =
-              job.done ||
-              job.processed >= lastRendered + 5;
-
-            if (shouldRender) {
+            const status = document.getElementById("status");
+            try {
+              const res = await fetch("/status/" + jobId + "?offset=" + lastRendered, { cache: "no-store" });
+              if (res.status === 404) {
+                status.textContent = "Job expired or server restarted.";
+                return;
+              }
+              if (!res.ok) throw new Error("Status unavailable");
+              const job = await res.json();
               renderRows(job.results);
-              lastRendered = job.processed;
-            }
-
-            if (job.done) {
-              document.getElementById("downloadLink").style.display = "inline-block";
-            } else {
+              lastRendered += job.results.length;
+              failures = 0;
+              status.textContent = "Processed " + job.processed + " of " + job.total +
+                " (" + Math.floor(100 * job.processed / job.total) + "%)" +
+                " | BPM found: " + job.found + " | Lookup errors: " + job.failed +
+                (job.done ? (job.error ? " | " + job.error : " | Done") :
+                  " | Estimated remaining: " + Math.ceil(job.etaSeconds / 60) + " min");
+              if (job.done && lastRendered >= job.processed) {
+                document.getElementById("downloadLink").style.display = "inline-block";
+                if (job.error) document.getElementById("downloadLink").textContent = "Download partial results";
+                return;
+              }
               setTimeout(pollStatus, 1000);
+            } catch {
+              failures++;
+              status.textContent = "Connection interrupted. Retrying...";
+              setTimeout(pollStatus, Math.min(30000, 1000 * 2 ** Math.min(failures, 5)));
             }
           }
 
           function renderRows(rows) {
             const tbody = document.getElementById("resultsBody");
 
-            tbody.innerHTML = rows.map(r => \`
+            tbody.insertAdjacentHTML("beforeend", rows.map(r => \`
               <tr>
                 <td>\${escapeHtml(r.artist)}</td>
                 <td>\${escapeHtml(r.album)}</td>
@@ -284,7 +295,7 @@ app.get("/job/:jobId", (req, res) => {
                 <td>\${escapeHtml(r.bpm)}</td>
                 <td>\${escapeHtml(r.status)}</td>
               </tr>
-            \`).join("");
+            \`).join(""));
           }
 
           function escapeHtml(value) {
@@ -310,6 +321,9 @@ app.get("/status/:jobId", (req, res) => {
     return res.status(404).json({ error: "Job not found" });
   }
 
+  const offset = Number(req.query.offset ?? 0);
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > job.processed) return res.status(400).json({ error: "Invalid offset" });
+  res.set("Cache-Control", "no-store");
   res.json({
     id: job.id,
     total: job.total,
@@ -317,7 +331,9 @@ app.get("/status/:jobId", (req, res) => {
     found: job.found,
     done: job.done,
     error: job.error,
-    results: job.results
+    failed: job.failed,
+    etaSeconds: job.done ? 0 : job.remainingLookups * (job.lookupCount ? job.lookupMs / job.lookupCount : 2000 * Math.max(1, [...jobs.values()].filter(j => !j.done).length)) / 1000,
+    results: job.results.slice(offset, offset + 500).map(row => ({ artist: row.artist, album: row.album, title: row.title || row.song || row["song name"], bpm: row.bpm, status: row.status }))
   });
 });
 
@@ -359,8 +375,18 @@ async function processCsvJob(job, records) {
       status = existingStatus || "skipped";
     } else {
       // 🔹 Call API only if BPM missing
+      const started = Date.now();
       bpm = await lookupBpm(artist, title);
-      status = bpm === "?" ? "not found" : "found";
+      job.lookupMs += Date.now() - started;
+      job.lookupCount++;
+      job.remainingLookups--;
+      if (bpm === null) {
+        bpm = "?";
+        status = "lookup error";
+        job.failed++;
+      } else {
+        status = bpm === "?" ? "not found" : "found";
+      }
 
       if (status === "found") {
         job.found++;
