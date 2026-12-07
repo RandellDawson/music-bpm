@@ -46,7 +46,21 @@ function escapeHtml(value) {
     .replaceAll("'", "&#039;");
 }
 
-async function lookupBpm(artist, title) {
+let lookupQueue = Promise.resolve();
+
+function lookupBpm(artist, title) {
+  const task = lookupQueue.then(async () => {
+    try {
+      return await requestBpm(artist, title);
+    } finally {
+      await sleep(2000);
+    }
+  });
+  lookupQueue = task.catch(() => {});
+  return task;
+}
+
+async function requestBpm(artist, title) {
   if (!API_KEY) {
     throw new Error("Missing GETSONGBPM_API_KEY");
   }
@@ -352,8 +366,7 @@ async function processCsvJob(job, records) {
         job.found++;
       }
 
-      // ⏱️ Rate limit (1 request every 2 seconds)
-      await sleep(2000);
+
     }
 
     updatedRow.bpm = bpm;
