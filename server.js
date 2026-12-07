@@ -17,7 +17,7 @@ function clean(value) {
 }
 
 function hasExistingBpm(value) {
-  return clean(value) !== "";
+  return clean(value) !== "" && clean(value) !== "?";
 }
 
 function sleep(ms) {
@@ -52,11 +52,10 @@ async function lookupBpm(artist, title) {
   url.searchParams.set("limit", "1");
 
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000), redirect: "error" });
 
     if (!res.ok) {
-      const body = await res.text();
-      console.error("GetSongBPM error:", res.status, res.statusText, body);
+      console.error("GetSongBPM error:", res.status);
       return "?";
     }
 
@@ -69,9 +68,9 @@ async function lookupBpm(artist, title) {
       [];
 
     const bpm = Number(results[0]?.tempo);
-    return Number.isFinite(bpm) ? bpm : "?";
+    return Number.isFinite(bpm) && bpm > 0 ? bpm : "?";
   } catch (err) {
-    console.error("GetSongBPM fetch failed:", err);
+    console.error("GetSongBPM fetch failed");
     return "?";
   }
 }
@@ -87,6 +86,8 @@ function renderBacklink() {
 
 function buildCsv(headers, rows) {
   const finalHeaders = [...headers];
+
+  if (!finalHeaders.includes("bpm")) finalHeaders.push("bpm");
 
   if (!finalHeaders.includes("status")) {
     finalHeaders.push("status");
@@ -358,6 +359,6 @@ async function processCsvJob(job, records) {
   job.done = true;
 }
 
-app.listen(PORT, () => {
+app.listen(PORT, "127.0.0.1", () => {
   console.log(`Server running at http://localhost:${PORT}`);
 });
