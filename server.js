@@ -5,12 +5,20 @@ import { parse } from "csv-parse/sync";
 import crypto from "crypto";
 
 const app = express();
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 0, parts: 1 } });
 
 const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.GETSONGBPM_API_KEY;
 
 const jobs = new Map();
+const MAX_JOBS = 3;
+const MAX_ROWS = 10000;
+const JOB_TTL = 60 * 60 * 1000;
+setInterval(() => {
+  for (const [id, job] of jobs) {
+    if (job.done && Date.now() - job.finishedAt >= JOB_TTL) jobs.delete(id);
+  }
+}, 60000).unref();
 
 function clean(value) {
   return String(value ?? "").trim();
@@ -137,11 +145,16 @@ app.post("/upload", upload.single("csvFile"), async (req, res) => {
 
   const csvText = req.file.buffer.toString("utf8");
 
-  const records = parse(csvText, {
-    columns: true,
-    skip_empty_lines: true,
-    trim: true
-  });
+  if (jobs.size >= MAX_JOBS) return res.status(429).send("Job capacity reached. Try again later.");
+  let records;
+  try {
+    records = parse(csvText, { columns: true, bom: true, skip_empty_lines: true, trim: true, max_record_size: 16384 });
+  } catch {
+    return res.status(400).send("Invalid CSV file");
+  }
+  if (!records.length || records.length > MAX_ROWS) return res.status(400).send("CSV must contain 1 to 10000 rows");
+  const keys = Object.keys(records[0]);
+  if (!keys.includes("artist") || !["title", "song", "song name"].some(key => keys.includes(key))) return res.status(400).send("CSV requires artist and title columns");
 
   const headers = Object.keys(records[0] ?? {});
 
@@ -164,6 +177,7 @@ app.post("/upload", upload.single("csvFile"), async (req, res) => {
   processCsvJob(job, records).catch(err => {
     job.error = err instanceof Error ? err.message : String(err);
     job.csv = buildCsv(job.headers, job.results);
+    job.finishedAt = Date.now();
     job.done = true;
   });
 
@@ -348,16 +362,20 @@ async function processCsvJob(job, records) {
     job.results.push(updatedRow);
     job.processed++;
 
-    // 🔄 Rebuild CSV every 5 rows
-    if (job.processed % 5 === 0) {
-      job.csv = buildCsv(job.headers, job.results);
-    }
+
   }
 
   // ✅ Final CSV build (always happens)
   job.csv = buildCsv(job.headers, job.results);
-  job.done = true;
+  job.finishedAt = Date.now();
+    job.done = true;
 }
+
+app.use((err, req, res, next) => {
+  if (err instanceof multer.MulterError) return res.status(err.code === "LIMIT_FILE_SIZE" ? 413 : 400).send("Upload exceeds allowed limits");
+  console.error("Request failed");
+  res.status(500).send("Request failed");
+});
 
 app.listen(PORT, "127.0.0.1", () => {
   console.log(`Server running at http://localhost:${PORT}`);
