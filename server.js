@@ -1,26 +1,32 @@
+import "dotenv/config";
 import express from "express";
 import multer from "multer";
 import { parse } from "csv-parse/sync";
+import crypto from "crypto";
 
 const app = express();
 const upload = multer({ storage: multer.memoryStorage() });
 
-const PORT = process.env.PORT;
+const PORT = process.env.PORT || 3000;
 const API_KEY = process.env.GETSONGBPM_API_KEY;
 
-// -------------------- HELPERS --------------------
+const jobs = new Map();
 
 function clean(value) {
   return String(value ?? "").trim();
 }
 
 function hasExistingBpm(value) {
-  const v = clean(value);
-  return v !== "";
+  return clean(value) !== "";
 }
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function csvEscape(value) {
+  const str = String(value ?? "").replace(/"/g, '""');
+  return `"${str}"`;
 }
 
 function escapeHtml(value) {
@@ -32,8 +38,6 @@ function escapeHtml(value) {
     .replaceAll("'", "&#039;");
 }
 
-// -------------------- API --------------------
-
 async function lookupBpm(artist, title) {
   if (!API_KEY) {
     throw new Error("Missing GETSONGBPM_API_KEY");
@@ -42,19 +46,19 @@ async function lookupBpm(artist, title) {
   if (!artist || !title) return "?";
 
   const url = new URL("https://api.getsong.co/search/");
+  url.searchParams.set("api_key", API_KEY);
   url.searchParams.set("type", "both");
   url.searchParams.set("lookup", `song:${title} artist:${artist}`);
   url.searchParams.set("limit", "1");
 
   try {
-    const res = await fetch(url, {
-      headers: {
-        "X-API-KEY": API_KEY,
-        "Accept": "application/json"
-      }
-    });
+    const res = await fetch(url);
 
-    if (!res.ok) return "?";
+    if (!res.ok) {
+      const body = await res.text();
+      console.error("GetSongBPM error:", res.status, res.statusText, body);
+      return "?";
+    }
 
     const data = await res.json();
 
@@ -66,13 +70,37 @@ async function lookupBpm(artist, title) {
 
     const bpm = Number(results[0]?.tempo);
     return Number.isFinite(bpm) ? bpm : "?";
-
-  } catch {
+  } catch (err) {
+    console.error("GetSongBPM fetch failed:", err);
     return "?";
   }
 }
 
-// -------------------- ROUTES --------------------
+function renderBacklink() {
+  return `
+    <div class="footer">
+      Data provided by
+      <a href="https://getsongbpm.com" target="_blank">GetSongBPM</a>
+    </div>
+  `;
+}
+
+function buildCsv(headers, rows) {
+  const finalHeaders = [...headers];
+
+  if (!finalHeaders.includes("status")) {
+    finalHeaders.push("status");
+  }
+
+  const lines = [
+    finalHeaders.map(csvEscape).join(","),
+    ...rows.map(row =>
+      finalHeaders.map(header => csvEscape(row[header] ?? "")).join(",")
+    )
+  ];
+
+  return lines.join("\n");
+}
 
 app.get("/", (req, res) => {
   res.send(`
@@ -95,12 +123,7 @@ app.get("/", (req, res) => {
           <button type="submit">Upload</button>
         </form>
 
-        <div class="footer">
-          Data provided by 
-          <a href="https://getsongbpm.com" target="_blank">
-            GetSongBPM
-          </a>
-        </div>
+        ${renderBacklink()}
       </body>
     </html>
   `);
@@ -119,79 +142,221 @@ app.post("/upload", upload.single("csvFile"), async (req, res) => {
     trim: true
   });
 
-  const results = [];
+  const headers = Object.keys(records[0] ?? {});
 
-  for (const row of records) {
-    const artist = clean(row.artist);
-    const album = clean(row.album);
-    const title = clean(row.title || row.song || row["song name"]);
-    const existingBpm = clean(row.bpm);
+  const jobId = crypto.randomUUID();
 
-    let bpm = existingBpm;
-    let status = "skipped";
+  const job = {
+    id: jobId,
+    headers,
+    total: records.length,
+    processed: 0,
+    found: 0,
+    done: false,
+    error: "",
+    results: [],
+    csv: ""
+  };
 
-    if (!hasExistingBpm(existingBpm)) {
-      bpm = await lookupBpm(artist, title);
-      status = bpm === "?" ? "not found" : "found";
+  jobs.set(jobId, job);
 
-      // ⏱️ Rate limit
-      await sleep(2000);
-    }
+  processCsvJob(job, records).catch(err => {
+    job.error = err instanceof Error ? err.message : String(err);
+    job.csv = buildCsv(job.headers, job.results);
+    job.done = true;
+  });
 
-    results.push({ artist, album, title, bpm, status });
+  res.redirect(`/job/${jobId}`);
+});
+
+app.get("/job/:jobId", (req, res) => {
+  const job = jobs.get(req.params.jobId);
+
+  if (!job) {
+    return res.status(404).send("Job not found");
   }
-
-  const rowsHtml = results.map(r => `
-    <tr>
-      <td>${escapeHtml(r.artist)}</td>
-      <td>${escapeHtml(r.album)}</td>
-      <td>${escapeHtml(r.title)}</td>
-      <td>${escapeHtml(r.bpm)}</td>
-      <td>${escapeHtml(r.status)}</td>
-    </tr>
-  `).join("");
 
   res.send(`
     <html>
       <head>
-        <title>Results</title>
+        <title>BPM Results</title>
         <style>
           body { font-family: Arial; margin: 40px; }
-          table { border-collapse: collapse; width: 100%; }
+          table { border-collapse: collapse; width: 100%; margin-top: 20px; }
           th, td { border: 1px solid #ccc; padding: 8px; }
           th { background: #f2f2f2; }
           .footer { margin-top: 30px; font-size: 14px; color: #555; }
+          .status { margin-top: 15px; font-weight: bold; }
+          #downloadLink { display: none; margin-top: 20px; font-weight: bold; }
         </style>
       </head>
       <body>
         <h1>BPM Results</h1>
 
+        <div class="status" id="status">Starting...</div>
+
+        <a id="downloadLink" href="/download/${job.id}">Download updated CSV</a>
+
         <table>
-          <tr>
-            <th>Artist</th>
-            <th>Album</th>
-            <th>Title</th>
-            <th>BPM</th>
-            <th>Status</th>
-          </tr>
-          ${rowsHtml}
+          <thead>
+            <tr>
+              <th>Artist</th>
+              <th>Album</th>
+              <th>Title</th>
+              <th>BPM</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="resultsBody"></tbody>
         </table>
 
         <br />
         <a href="/">Upload another file</a>
 
-        <div class="footer">
-          Data provided by 
-          <a href="https://getsongbpm.com" target="_blank">
-            GetSongBPM
-          </a>
-        </div>
+        ${renderBacklink()}
+
+        <script>
+          const jobId = ${JSON.stringify(job.id)};
+          let lastRendered = 0;
+
+          async function pollStatus() {
+            const res = await fetch("/status/" + jobId);
+            const job = await res.json();
+
+            document.getElementById("status").textContent =
+              "Processed " + job.processed + " of " + job.total +
+              " | BPM found: " + job.found +
+              (job.done ? " | Done" : "");
+
+            const shouldRender =
+              job.done ||
+              job.processed >= lastRendered + 5;
+
+            if (shouldRender) {
+              renderRows(job.results);
+              lastRendered = job.processed;
+            }
+
+            if (job.done) {
+              document.getElementById("downloadLink").style.display = "inline-block";
+            } else {
+              setTimeout(pollStatus, 1000);
+            }
+          }
+
+          function renderRows(rows) {
+            const tbody = document.getElementById("resultsBody");
+
+            tbody.innerHTML = rows.map(r => \`
+              <tr>
+                <td>\${escapeHtml(r.artist)}</td>
+                <td>\${escapeHtml(r.album)}</td>
+                <td>\${escapeHtml(r.title || r.song || r["song name"])}</td>
+                <td>\${escapeHtml(r.bpm)}</td>
+                <td>\${escapeHtml(r.status)}</td>
+              </tr>
+            \`).join("");
+          }
+
+          function escapeHtml(value) {
+            return String(value ?? "")
+              .replaceAll("&", "&amp;")
+              .replaceAll("<", "&lt;")
+              .replaceAll(">", "&gt;")
+              .replaceAll('"', "&quot;")
+              .replaceAll("'", "&#039;");
+          }
+
+          pollStatus();
+        </script>
       </body>
     </html>
   `);
 });
 
-// -------------------- START --------------------
+app.get("/status/:jobId", (req, res) => {
+  const job = jobs.get(req.params.jobId);
+
+  if (!job) {
+    return res.status(404).json({ error: "Job not found" });
+  }
+
+  res.json({
+    id: job.id,
+    total: job.total,
+    processed: job.processed,
+    found: job.found,
+    done: job.done,
+    error: job.error,
+    results: job.results
+  });
+});
+
+app.get("/download/:jobId", (req, res) => {
+  const job = jobs.get(req.params.jobId);
+
+  if (!job) {
+    return res.status(404).send("Job not found");
+  }
+
+  if (!job.csv) {
+    return res.status(400).send("CSV is not ready yet");
+  }
+
+  res.setHeader("Content-Type", "text/csv");
+  res.setHeader(
+    "Content-Disposition",
+    'attachment; filename="updated-bpm-results.csv"'
+  );
+
+  res.send(job.csv);
+});
+
+async function processCsvJob(job, records) {
+  for (const row of records) {
+    const artist = clean(row.artist);
+    const album = clean(row.album);
+    const title = clean(row.title || row.song || row["song name"]);
+    const existingBpm = clean(row.bpm);
+    const existingStatus = clean(row.status);
+
+    const updatedRow = { ...row };
+
+    let bpm = existingBpm;
+    let status = existingStatus;
+
+    if (hasExistingBpm(existingBpm)) {
+      // 🔹 Skip API call, preserve existing data
+      status = existingStatus || "skipped";
+    } else {
+      // 🔹 Call API only if BPM missing
+      bpm = await lookupBpm(artist, title);
+      status = bpm === "?" ? "not found" : "found";
+
+      if (status === "found") {
+        job.found++;
+      }
+
+      // ⏱️ Rate limit (1 request every 2 seconds)
+      await sleep(2000);
+    }
+
+    updatedRow.bpm = bpm;
+    updatedRow.status = status;
+
+    job.results.push(updatedRow);
+    job.processed++;
+
+    // 🔄 Rebuild CSV every 5 rows
+    if (job.processed % 5 === 0) {
+      job.csv = buildCsv(job.headers, job.results);
+    }
+  }
+
+  // ✅ Final CSV build (always happens)
+  job.csv = buildCsv(job.headers, job.results);
+  job.done = true;
+}
 
 app.listen(PORT, () => {
   console.log(`Server running at http://localhost:${PORT}`);
