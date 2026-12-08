@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { parse } from "csv-parse/sync";
-import { app, alternateBpm, buildCsv, hasExistingBpm, requestBpm, lookupBpm } from "../server.js";
+import { app, alternateBpm, buildCsv, hasExistingBpm, requestBpm, lookupBpm } from "../app.js";
 
 test("existing BPM values and retry markers", () => {
   assert.equal(hasExistingBpm("120"), true);
