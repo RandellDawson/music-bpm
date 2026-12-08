@@ -246,7 +246,6 @@ app.get("/job/:jobId", (req, res) => {
               <th>Album</th>
               <th>Title</th>
               <th>BPM</th>
-              <th>Alternate BPM</th>
               <th>Status</th>
             </tr>
           </thead>
@@ -302,8 +301,7 @@ app.get("/job/:jobId", (req, res) => {
                 <td>\${escapeHtml(r.artist)}</td>
                 <td>\${escapeHtml(r.album)}</td>
                 <td>\${escapeHtml(r.title || r.song || r["song name"])}</td>
-                <td>\${escapeHtml(r.bpm)}</td>
-                <td>\${escapeHtml(r.alternate_bpm)}</td>
+                <td>\${escapeHtml(r.alternate_bpm === "" ? r.bpm : r.bpm + " or " + r.alternate_bpm)}</td>
                 <td>\${escapeHtml(r.status)}</td>
               </tr>
             \`).join(""));
