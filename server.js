@@ -3,12 +3,13 @@ import express from "express";
 import multer from "multer";
 import { parse } from "csv-parse/sync";
 import crypto from "crypto";
+import { pathToFileURL } from "node:url";
 
 const app = express();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 0, parts: 1 } });
 
 const PORT = process.env.PORT || 3000;
-const API_KEY = process.env.GETSONGBPM_API_KEY;
+const API_KEY = () => process.env.GETSONGBPM_API_KEY;
 
 const jobs = new Map();
 const MAX_JOBS = 3;
@@ -61,14 +62,14 @@ function lookupBpm(artist, title) {
 }
 
 async function requestBpm(artist, title) {
-  if (!API_KEY) {
+  if (!API_KEY()) {
     throw new Error("Missing GETSONGBPM_API_KEY");
   }
 
   if (!artist || !title) return "?";
 
   const url = new URL("https://api.getsong.co/search/");
-  url.searchParams.set("api_key", API_KEY);
+  url.searchParams.set("api_key", API_KEY());
   url.searchParams.set("type", "both");
   url.searchParams.set("lookup", `song:${title} artist:${artist}`);
   url.searchParams.set("limit", "1");
@@ -416,6 +417,10 @@ app.use((err, req, res, next) => {
   res.status(500).send("Request failed");
 });
 
-app.listen(PORT, "127.0.0.1", () => {
-  console.log(`Server running at http://localhost:${PORT}`);
-});
+export { app, buildCsv, hasExistingBpm, requestBpm, lookupBpm };
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  app.listen(PORT, "127.0.0.1", () => {
+    console.log(`Server running at http://localhost:${PORT}`);
+  });
+}
