@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { parse } from "csv-parse/sync";
-import { app, buildCsv, hasExistingBpm, requestBpm, lookupBpm } from "../server.js";
+import { app, alternateBpm, buildCsv, hasExistingBpm, requestBpm, lookupBpm } from "../server.js";
 
 test("existing BPM values and retry markers", () => {
   assert.equal(hasExistingBpm("120"), true);
@@ -15,7 +15,7 @@ test("CSV preserves columns and escapes quotes and commas", () => {
     { artist: 'A, B', title: 'A "song"', extra: "keep", bpm: 120, status: "found" }
   ]);
   assert.deepEqual(parse(csv, { columns: true }), [
-    { artist: "A, B", title: 'A "song"', extra: "keep", bpm: "120", status: "found" }
+    { artist: "A, B", title: 'A "song"', extra: "keep", bpm: "120", alternate_bpm: "", status: "found" }
   ]);
 });
 
@@ -58,7 +58,7 @@ test("HTTP upload validation, incremental status and CSV download", async t => {
   }
   assert.equal((await upload("bad,header\n1,2")).status, 400);
   assert.equal((await upload("artist,title\n" + "x".repeat(2 * 1024 * 1024))).status, 413);
-  const res = await upload("artist,title,bpm,extra\nA,One,120,keep\nB,Two,130,keep2");
+  const res = await upload("artist,title,bpm,extra\nA,One,69,keep\nB,Two,185,keep2");
   assert.equal(res.status, 302);
   const id = res.headers.get("location").split("/").pop();
   const job = await (await fetch(base + "/status/" + id)).json();
@@ -66,11 +66,35 @@ test("HTTP upload validation, incremental status and CSV download", async t => {
   assert.equal(job.processed, 2);
   assert.equal(job.found, 0);
   assert.equal(job.results[0].status, "skipped");
+  assert.equal(job.results[0].alternate_bpm, 138);
   const next = await (await fetch(base + "/status/" + id + "?offset=1")).json();
   assert.equal(next.results.length, 1);
   assert.equal(next.results[0].title, "Two");
+  assert.equal(next.results[0].alternate_bpm, 92.5);
   assert.equal((await fetch(base + "/status/" + id + "?offset=-1")).status, 400);
   assert.equal((await fetch(base + "/status/missing")).status, 404);
   const csv = await (await fetch(base + "/download/" + id)).text();
-  assert.equal(parse(csv, { columns: true })[1].extra, "keep2");
+  const rows = parse(csv, { columns: true });
+  assert.equal(rows[1].extra, "keep2");
+  assert.equal(rows[0].bpm, "69");
+  assert.equal(rows[0].alternate_bpm, "138");
+  assert.equal(rows[1].alternate_bpm, "92.5");
+});
+
+test("alternate BPM thresholds, decimals and invalid values", () => {
+  for (const [input, expected] of [[69,138],["99",198],[100,""],[179,""],[180,90],[185,92.5],[190,95],["?",""],["",""],[null,""],[-1,""],["invalid",""],[Infinity,""]]) {
+    assert.equal(alternateBpm(input), expected);
+  }
+});
+
+test("CSV recalculates existing alternate BPM without duplicate columns", () => {
+  const csv = buildCsv(["artist","title","bpm","alternate_bpm"], [
+    {artist:"A",title:"One",bpm:190,alternate_bpm:999},
+    {artist:"B",title:"Two",bpm:"?",alternate_bpm:100}
+  ]);
+  const rows = parse(csv, {columns:true});
+  assert.equal(rows[0].bpm,"190");
+  assert.equal(rows[0].alternate_bpm,"95");
+  assert.equal(rows[1].alternate_bpm,"");
+  assert.equal(csv.split("\n")[0].match(/alternate_bpm/g).length,1);
 });
