@@ -29,6 +29,12 @@ function hasExistingBpm(value) {
   return clean(value) !== "" && clean(value) !== "?";
 }
 
+function alternateBpm(value) {
+  const bpm = Number(value);
+  if (!Number.isFinite(bpm) || bpm <= 0) return "";
+  return bpm < 100 ? bpm * 2 : bpm >= 180 ? bpm / 2 : "";
+}
+
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -112,6 +118,8 @@ function buildCsv(headers, rows) {
 
   if (!finalHeaders.includes("bpm")) finalHeaders.push("bpm");
 
+  if (!finalHeaders.includes("alternate_bpm")) finalHeaders.push("alternate_bpm");
+
   if (!finalHeaders.includes("status")) {
     finalHeaders.push("status");
   }
@@ -119,7 +127,7 @@ function buildCsv(headers, rows) {
   const lines = [
     finalHeaders.map(csvEscape).join(","),
     ...rows.map(row =>
-      finalHeaders.map(header => csvEscape(row[header] ?? "")).join(",")
+      finalHeaders.map(header => csvEscape(header === "alternate_bpm" ? alternateBpm(row.bpm) : row[header] ?? "")).join(",")
     )
   ];
 
@@ -238,6 +246,7 @@ app.get("/job/:jobId", (req, res) => {
               <th>Album</th>
               <th>Title</th>
               <th>BPM</th>
+              <th>Alternate BPM</th>
               <th>Status</th>
             </tr>
           </thead>
@@ -294,6 +303,7 @@ app.get("/job/:jobId", (req, res) => {
                 <td>\${escapeHtml(r.album)}</td>
                 <td>\${escapeHtml(r.title || r.song || r["song name"])}</td>
                 <td>\${escapeHtml(r.bpm)}</td>
+                <td>\${escapeHtml(r.alternate_bpm)}</td>
                 <td>\${escapeHtml(r.status)}</td>
               </tr>
             \`).join(""));
@@ -334,7 +344,7 @@ app.get("/status/:jobId", (req, res) => {
     error: job.error,
     failed: job.failed,
     etaSeconds: job.done ? 0 : job.remainingLookups * (job.lookupCount ? job.lookupMs / job.lookupCount : 2000 * Math.max(1, [...jobs.values()].filter(j => !j.done).length)) / 1000,
-    results: job.results.slice(offset, offset + 500).map(row => ({ artist: row.artist, album: row.album, title: row.title || row.song || row["song name"], bpm: row.bpm, status: row.status }))
+    results: job.results.slice(offset, offset + 500).map(row => ({ artist: row.artist, album: row.album, title: row.title || row.song || row["song name"], bpm: row.bpm, alternate_bpm: alternateBpm(row.bpm), status: row.status }))
   });
 });
 
@@ -417,7 +427,7 @@ app.use((err, req, res, next) => {
   res.status(500).send("Request failed");
 });
 
-export { app, buildCsv, hasExistingBpm, requestBpm, lookupBpm };
+export { app, alternateBpm, buildCsv, hasExistingBpm, requestBpm, lookupBpm };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   app.listen(PORT, "127.0.0.1", () => {
