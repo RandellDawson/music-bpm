@@ -227,6 +227,7 @@ app.get("/job/:jobId", (req, res) => {
           table { border-collapse: collapse; width: 100%; margin-top: 20px; }
           th, td { border: 1px solid #ccc; padding: 8px; }
           th { background: #f2f2f2; }
+          th:nth-child(4), td:nth-child(4), th:nth-child(5), td:nth-child(5) { text-align: center; }
           .footer { margin-top: 30px; font-size: 14px; color: #555; }
           .status { margin-top: 15px; font-weight: bold; }
           #downloadLink { display: none; margin-top: 20px; font-weight: bold; }
